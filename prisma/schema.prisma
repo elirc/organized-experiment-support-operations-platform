@@ -1,0 +1,357 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  support_agent
+  support_lead
+  support_manager
+  observer
+  customer_portal_user
+}
+
+enum QueueVisibility {
+  internal
+  restricted
+  shared
+}
+
+enum TicketStatus {
+  new
+  open
+  pending
+  waiting_on_customer
+  resolved
+  closed
+  escalated
+}
+
+enum TicketPriority {
+  low
+  medium
+  high
+  urgent
+}
+
+enum TicketType {
+  question
+  incident
+  billing
+  access
+  bug
+}
+
+enum CommentVisibility {
+  public_reply
+  internal_note
+}
+
+enum AttachmentTargetType {
+  ticket
+  comment
+}
+
+enum SlaHealth {
+  healthy
+  at_risk
+  breached
+  paused
+}
+
+enum EscalationReason {
+  manual
+  sla_breach
+  priority_upgrade
+  customer_risk
+}
+
+enum EscalationStatus {
+  active
+  acknowledged
+  resolved
+}
+
+enum AuditAction {
+  ticket_created
+  ticket_updated
+  status_changed
+  priority_changed
+  queue_changed
+  assignee_changed
+  ticket_escalated
+  ticket_reopened
+  ticket_closed
+  comment_added
+  internal_note_added
+  attachment_added
+  requester_updated
+  queue_created
+  queue_updated
+  policy_updated
+}
+
+model User {
+  id             String            @id @default(cuid())
+  name           String
+  email          String            @unique
+  passwordHash   String
+  role           UserRole
+  isActive       Boolean           @default(true)
+  queueMemberships QueueMembership[]
+  assignedTickets Ticket[]         @relation("TicketAssignee")
+  comments       TicketComment[]
+  escalations    Escalation[]      @relation("EscalationTriggeredBy")
+  auditLogs      AuditLog[]
+  savedViews     SavedView[]
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@index([role])
+}
+
+model Queue {
+  id            String            @id @default(cuid())
+  key           String            @unique
+  name          String
+  description   String?
+  visibility    QueueVisibility   @default(internal)
+  isActive      Boolean           @default(true)
+  defaultSlaPolicyId String?
+  defaultSlaPolicy   SlaPolicy?   @relation(fields: [defaultSlaPolicyId], references: [id], onDelete: SetNull)
+  memberships   QueueMembership[]
+  tickets       Ticket[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([visibility, isActive])
+}
+
+model QueueMembership {
+  id        String   @id @default(cuid())
+  userId    String
+  queueId   String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  queue     Queue    @relation(fields: [queueId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, queueId])
+  @@index([queueId])
+}
+
+model Requester {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  company       String?
+  tier          String?
+  isVip         Boolean  @default(false)
+  notes         String?
+  tickets       Ticket[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([email])
+  @@index([isVip])
+}
+
+model Tag {
+  id        String      @id @default(cuid())
+  name      String      @unique
+  color     String
+  tickets   TicketTag[]
+  createdAt DateTime    @default(now())
+}
+
+model Ticket {
+  id                 String         @id @default(cuid())
+  reference          String         @unique
+  subject            String
+  description        String
+  status             TicketStatus   @default(new)
+  priority           TicketPriority @default(medium)
+  type               TicketType
+  queueId            String
+  assigneeId         String?
+  requesterId        String
+  firstResponseAt    DateTime?
+  resolvedAt         DateTime?
+  closedAt           DateTime?
+  escalatedAt        DateTime?
+  mergedIntoTicketId String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  queue              Queue          @relation(fields: [queueId], references: [id], onDelete: Restrict)
+  assignee           User?          @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  requester          Requester      @relation(fields: [requesterId], references: [id], onDelete: Restrict)
+  mergedIntoTicket   Ticket?        @relation("MergedTicket", fields: [mergedIntoTicketId], references: [id], onDelete: SetNull)
+  mergedChildren     Ticket[]       @relation("MergedTicket")
+  comments           TicketComment[]
+  attachments        Attachment[]
+  tags               TicketTag[]
+  linkedFrom         TicketLink[]   @relation("TicketLinkFrom")
+  linkedTo           TicketLink[]   @relation("TicketLinkTo")
+  slaSnapshot        SlaSnapshot?
+  escalations        Escalation[]
+  auditLogs          AuditLog[]
+
+  @@index([queueId, status, priority])
+  @@index([assigneeId, status])
+  @@index([requesterId, createdAt])
+  @@index([status, updatedAt])
+}
+
+model TicketTag {
+  ticketId String
+  tagId    String
+
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  tag      Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([ticketId, tagId])
+  @@index([tagId])
+}
+
+model TicketComment {
+  id          String            @id @default(cuid())
+  ticketId    String
+  authorId    String
+  body        String
+  visibility  CommentVisibility
+  editedAt    DateTime?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  ticket      Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author      User              @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  attachments Attachment[]
+
+  @@index([ticketId, createdAt])
+}
+
+model Attachment {
+  id              String               @id @default(cuid())
+  ticketId        String?
+  commentId       String?
+  targetType      AttachmentTargetType
+  fileName        String
+  contentType     String
+  fileSize        Int
+  storageKey      String
+  uploadedById    String?
+  createdAt       DateTime             @default(now())
+
+  ticket          Ticket?              @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  comment         TicketComment?       @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+  @@index([commentId])
+}
+
+model SlaPolicy {
+  id                               String   @id @default(cuid())
+  name                             String   @unique
+  description                      String?
+  firstResponseTargetMinutesLow    Int
+  firstResponseTargetMinutesMedium Int
+  firstResponseTargetMinutesHigh   Int
+  firstResponseTargetMinutesUrgent Int
+  resolutionTargetMinutesLow       Int
+  resolutionTargetMinutesMedium    Int
+  resolutionTargetMinutesHigh      Int
+  resolutionTargetMinutesUrgent    Int
+  queues                           Queue[]
+  snapshots                        SlaSnapshot[]
+  createdAt                        DateTime @default(now())
+  updatedAt                        DateTime @updatedAt
+}
+
+model SlaSnapshot {
+  id                    String    @id @default(cuid())
+  ticketId              String    @unique
+  policyId              String
+  firstResponseDueAt    DateTime
+  firstResponseHealth   SlaHealth
+  resolutionDueAt       DateTime
+  resolutionHealth      SlaHealth
+  pausedAt              DateTime?
+  pauseReason           String?
+  lastEvaluatedAt       DateTime
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  ticket                Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  policy                SlaPolicy @relation(fields: [policyId], references: [id], onDelete: Restrict)
+
+  @@index([firstResponseHealth])
+  @@index([resolutionHealth])
+}
+
+model Escalation {
+  id              String           @id @default(cuid())
+  ticketId        String
+  triggeredById   String?
+  reason          EscalationReason
+  status          EscalationStatus @default(active)
+  summary         String
+  createdAt       DateTime         @default(now())
+  acknowledgedAt  DateTime?
+  resolvedAt      DateTime?
+
+  ticket          Ticket           @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  triggeredBy     User?            @relation("EscalationTriggeredBy", fields: [triggeredById], references: [id], onDelete: SetNull)
+
+  @@index([ticketId, status])
+}
+
+model AuditLog {
+  id          String      @id @default(cuid())
+  ticketId    String?
+  actorId     String?
+  action      AuditAction
+  fieldName   String?
+  previousValue String?
+  nextValue   String?
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+
+  ticket      Ticket?     @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  actor       User?       @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId, createdAt])
+  @@index([action, createdAt])
+}
+
+model SavedView {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  filters     Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model TicketLink {
+  id           String   @id @default(cuid())
+  fromTicketId String
+  toTicketId   String
+  relationship String
+  createdAt    DateTime @default(now())
+
+  fromTicket   Ticket   @relation("TicketLinkFrom", fields: [fromTicketId], references: [id], onDelete: Cascade)
+  toTicket     Ticket   @relation("TicketLinkTo", fields: [toTicketId], references: [id], onDelete: Cascade)
+
+  @@unique([fromTicketId, toTicketId, relationship])
+  @@index([toTicketId])
+}

@@ -1,0 +1,17 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: support-ops-postgres
+    environment:
+      POSTGRES_DB: support_ops
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - support-ops-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  support-ops-postgres-data:

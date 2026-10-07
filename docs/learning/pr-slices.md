@@ -49,7 +49,7 @@ Files touched:
 
 - `package.json`
 - `docker-compose.yml`
-- `.env.example`
+- `.env.example` (not present in the repository)
 - `prisma/schema.prisma`
 - `prisma/seed.ts`
 
@@ -185,3 +185,29 @@ What a junior reviewer might miss:
 What a stronger reviewer would flag:
 
 - missing route/integration coverage around auth and persistence boundaries
+
+## What each slice's code shows today
+
+The repository arrived as one import commit, so the slices above cannot be checked as separate pull requests. What can be checked is whether each slice's stated risks and reviewer focus are visible in the files it lists. Finding numbers refer to `docs/architecture/README.md`.
+
+| Slice | Stated main risk | Visible in the code? | Evidence |
+| --- | --- | --- | --- |
+| 1. Docs foundation | Docs drift during implementation | **Yes.** Examples: `.env.example` and `src/types` are named but do not exist; "paused countdowns" and "customer portal users can only access their own tickets" are not implemented. | Corrections made in place in `README.md`, `docs/architecture/*` |
+| 2. Scaffold and schema | Schema drift from workflow expectations; weak indexes | **Partly.** Five tables or columns have no code path (`SavedView`, `TicketLink`, `Attachment`, `mergedIntoTicketId`, `editedAt`); two indexes have no query (`Ticket(requesterId, createdAt)`, `AuditLog(action, createdAt)`). | `docs/architecture/database-design.md` |
+| 3. Auth, policies, services, repositories | Permission leakage; audit or SLA drift between write paths | **Yes, both.** Leakage on the list path (F1, F2) and unfiltered internal notes (F3). The three write paths compute SLA the same way, but timestamps drift on edits (F8). | `service.ts`, `prisma-ticket-repository.ts` |
+| 4. Internal UI | Business logic leaking into client components | **No.** No client component makes a business decision; the cost is that every control is shown to every role. | `docs/architecture/frontend-backend-structure.md` |
+| 5. Risk-focused tests | False confidence from happy-path tests | **Yes.** 8 cases; none would catch any of F1-F16. | `docs/architecture/testing-strategy.md` |
+
+## The "stronger reviewer would flag" lines, checked
+
+| Slice | What a stronger reviewer would flag | Present today? |
+| --- | --- | --- |
+| 1 | Architecture wording too vague to constrain implementation | Some. "Append-only audit" was not specific enough to prevent `onDelete: Cascade` on `AuditLog.ticket` (`prisma/schema.prisma:325`). |
+| 2 | Missing transactional thinking for multi-write operations | No; every multi-row write is one interactive transaction. The gap is that the *read* the write depends on is outside it (F9). |
+| 3 | Missing idempotency/transaction boundaries for async flows | Not testable yet, because nothing async runs. The monitor job has no "already notified" marker. |
+| 4 | Missing optimistic-update discipline and invalidation boundaries | No optimistic updates are used. One invalidation gap: comments do not invalidate the list (`ticket-detail-screen.tsx:58`). |
+| 5 | Missing route/integration coverage around auth and persistence | Yes; no route or database test exists. |
+
+## If the slices were redone
+
+A sixth slice would have been worth carving out between 3 and 4: **"read-path authorization"**. Its files would be `src/server/modules/tickets/service.ts:29-47`, `prisma-ticket-repository.ts:114-134` and `helpers.ts:87-103`; its reviewer focus, "can any role see a row it should not?"; and its tests, the F1-F3 cases listed in `docs/architecture/testing-strategy.md`.

@@ -208,3 +208,32 @@ Junior engineers often stop at "is someone logged in?"
 Mid-level engineers notice that role and queue context must survive the transport boundary and be rechecked on the server.
 
 Senior engineers notice secret handling, session invalidation, stale role data, auditability, and how easy it will be to replace the login provider later.
+
+## Retrospective: the two decisions against the code
+
+The decisions above were written at the start of the build. This section checks how they came out, using only what is in the repository.
+
+### Decision 001 (modular monolith, service layer) held up well
+
+| Promise | Outcome | Evidence |
+| --- | --- | --- |
+| HTTP handlers are transport adapters | **Yes**, with one exception. Every ticket route is 3-4 lines inside `withRouteHandler()`. `GET /api/lookups` queries Prisma in the route. | `src/app/api/tickets/route.ts:6-24`; `src/app/api/lookups/route.ts:10-53` |
+| Centralised workflow rules | **Yes.** Transitions, first-response capture and escalation reasons live in one 51-line file. | `src/server/modules/tickets/workflow.ts` |
+| Centralised authorization | **Yes for writes**, weaker for reads (findings F1-F3). Every check goes through `assertPermission()`/`assertQueueAccess()`. | `src/server/policies/permissions.ts:53-81` |
+| Backend rules testable without UI | **Yes, and used.** `TicketService` takes repository interfaces, and the service test swaps in fakes. | `src/server/modules/tickets/repository.ts:66-77`, `service.test.ts:85-128` |
+| "Some duplication between service and repository" (the predicted pain) | **Visible.** The SLA snapshot upsert is written out twice, field by field (`prisma-ticket-repository.ts:290-313` and `:377-400`), and the queue policy is read in the service and again in the repository (`service.ts:126`, `prisma-ticket-repository.ts:288`). | as cited |
+
+### Decision 002 (signed cookie, seeded users) delivered the learning goal but not the safeguards it named
+
+The decision says senior engineers "notice secret handling, session invalidation, stale role data". Against the code:
+
+| Concern named in the decision | Outcome | Evidence |
+| --- | --- | --- |
+| Stale role data | **Handled well.** The role in the JWT is ignored; role, memberships and `isActive` are reloaded on every request. | `src/server/auth/current-user.ts:17-28` |
+| Secret handling | **Not handled.** A hard-coded fallback secret is used when `AUTH_SECRET` is unset. | `src/lib/env.ts:1,8`; finding F4 |
+| Session invalidation | **Not handled.** Logout deletes the cookie; the token stays valid for 7 days. | `src/server/auth/session.ts:22,39-42`; F5 |
+| Swappable login provider | **Plausible.** Only `session.ts`, `current-user.ts` and the login route know how identity is established; services receive an `AuthenticatedUser`. | `src/server/domain/support.ts:49-55` |
+
+### What a third decision record should have covered
+
+The repository makes at least two significant choices with no decision record: storing SLA state as a mutable snapshot computed at write time (rather than computing on read or on a schedule), and leaving async work as uncalled functions. Both are reasonable for a first slice, and both are where the verified findings cluster (F6, F7, and the async rows in `docs/architecture/queue-and-sla-design.md`).
